@@ -1,0 +1,12 @@
+# Large data / artifacts
+Data/pcapfiles/
+*.pcap
+*.npz
+*.joblib
+
+# Envs and IDE
+.venv/
+venv/
+.idea/
+__pycache__/
+.DS_Store
