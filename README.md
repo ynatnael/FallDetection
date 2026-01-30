@@ -6,9 +6,9 @@ detects human falls.
 
 ## Project Pipeline
 
-1.  Extract CSI data from `.pcap` files\
-2.  Clean and window the signal\
-3.  Label each window as **fall / no-fall** using smartwatch data\
+1.  Extract CSI data from `.pcap` files
+2.  Clean and window the signal
+3.  Label each window as **fall / no-fall** using smartwatch data
 4.  Train an **SVM classifier** for fall detection
 
 
@@ -75,10 +75,10 @@ python main.py
 
 For each `.pcap` file:
 
-1.  Reads CSI using CSIKit\
-2.  Removes noisy subcarriers\
-3.  Cleans invalid values (NaN/Inf)\
-4.  Applies a running mean filter\
+1.  Reads CSI using CSIKit
+2.  Removes noisy subcarriers
+3.  Cleans invalid values (NaN/Inf)
+4.  Applies a running mean filter
 5.  Splits data into **time windows**
     -   Window size: **2 seconds**
     -   Hop size: **0.5 seconds**
@@ -108,20 +108,20 @@ python train.py
 
 ### What this script does
 
-1.  Loads the **latest** saved feature file\
+1.  Loads the **latest** saved feature file
 2.  Splits data into:
     -   80% training
     -   20% testing
 3.  Trains an **SVM classifier** with:
-    -   RBF kernel\
-    -   Feature scaling\
+    -   RBF kernel
+    -   Feature scaling
     -   Class balancing
 
 ### Evaluation Output
 
 You'll see:
 
--   Confusion Matrix\
+-   Confusion Matrix
 -   Precision / Recall / F1-score
 
 ### Model Output
