@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import os
 from typing import *
 
+
 from watch_data_extractor import get_unix_watch_falls
 
 #This script takes a directory and opens all the .pcap files, somewhat cleans them and then creates windows from that data.
@@ -15,8 +16,21 @@ from watch_data_extractor import get_unix_watch_falls
 #Then outputs the x features and y labels ready to train another model
 
 #Path to directory containing the .pcap files
-path = r"/Users/natnaeltekeste/Desktop/Final Year Project/Data/pcapfiles/NEW"
+path = r"/Users/natnaeltekeste/Desktop/Final Year Project/Data/newpcap"
 subcarriers_to_remove = [1,2,3,4,5,6,7,8,9,10,245,246,247,248,249,250,251,252,253,254,255]
+
+def load_fall_stamps(directory: str) -> List[float]:
+    all_falls: List[float] = []
+    for filename in os.listdir(directory):
+        if filename.endswith(".csv"):
+            file_path = os.path.join(directory, filename)
+            all_falls.extend(get_unix_watch_falls(file_path))
+    return sorted(all_falls)
+
+fallstamps_dir = "/Users/natnaeltekeste/Desktop/Final Year Project/Data/fallCSVs"
+fallstamps = load_fall_stamps(fallstamps_dir)
+print(f"Loaded {len(fallstamps)} fall timestamps from {fallstamps_dir}")
+
 
 def make_time_windows(t: List[float], win_s=2.0, hop_s=0.5):
     """
@@ -38,7 +52,61 @@ def make_time_windows(t: List[float], win_s=2.0, hop_s=0.5):
 
 
 #Process file
-def process_file(path: str,subcarriers_to_remove: List[int]):
+def process_file(path: str,subcarriers_to_remove: List[int],fallstamps):
+    def drop_post_fall_windows(
+            wins,
+            t,
+            y,
+            ignore_s: float = 10.0,
+            ignore_n_windows: Optional[int] = None,
+    ):
+        """
+        Drops windows for ignore_s seconds after the end of the last fall-window
+        in each consecutive run of fall windows.
+
+        If ignore_n_windows is provided, it overrides ignore_s.
+        """
+        n = len(wins)
+        if n == 0:
+            return wins, y
+
+        # Precompute window start/end times
+        w_start = np.array([t[s] for (s, e) in wins], dtype=float)
+        w_end = np.array([t[e - 1] for (s, e) in wins], dtype=float)
+
+        # Convert seconds -> number of windows to drop (approx via start times),
+        # unless user explicitly provided ignore_n_windows.
+        # We'll implement time-based precisely (preferred), but keep this for convenience.
+        keep = np.ones(n, dtype=bool)
+
+        i = 0
+        while i < n:
+            if y[i] != 1:
+                i += 1
+                continue
+
+            # We are at the start of a fall run; find the end of this consecutive run
+            j = i
+            while j + 1 < n and y[j + 1] == 1:
+                j += 1
+
+            # j is the last fall window in the run
+            if ignore_n_windows is not None:
+                drop_until_idx = min(n, j + 1 + ignore_n_windows)
+                keep[j + 1: drop_until_idx] = False
+            else:
+                ignore_until_time = w_end[j] + float(ignore_s)
+                # Drop windows whose start time is in (end_of_last_fall, end_of_last_fall + ignore_s]
+                post = (w_start > w_end[j]) & (w_start <= ignore_until_time)
+                keep[post] = False
+
+            i = j + 1
+
+        wins_kept = [w for k, w in zip(keep, wins) if k]
+        y_kept = [lbl for k, lbl in zip(keep, y) if k]
+        return wins_kept, y_kept
+
+
     my_reader = get_reader(path)
     csi_data = my_reader.read_file(path, scaled=True)
     csi_matrix, no_frames, no_subcarriers = csitools.get_CSI(csi_data, metric="amplitude")
@@ -80,8 +148,8 @@ def process_file(path: str,subcarriers_to_remove: List[int]):
 
     wins = make_time_windows( t, win_s=2.0, hop_s=0.5)
 
-    # Get falls from watch and create empty label array
-    fall_stamps = sorted(get_unix_watch_falls("/Users/natnaeltekeste/Desktop/Final Year Project/Data/falls.csv"))
+
+
     y = []  # labels: 1 = fall, 0 = no fall
 
     tol = 0.5
@@ -92,8 +160,8 @@ def process_file(path: str,subcarriers_to_remove: List[int]):
 
         # label as fall if any fall_stamp is within ±tol seconds of the window
         # i.e. fall_stamp ∈ [start_time - tol, end_time + tol]
-        left = bisect_left(fall_stamps, start_time - tol)
-        right = bisect_right(fall_stamps, end_time + tol)
+        left = bisect_left(fallstamps, start_time - tol)
+        right = bisect_right(fallstamps, end_time + tol)
 
         has_fall = left < right
         y.append(1 if has_fall else 0)
@@ -103,6 +171,14 @@ def process_file(path: str,subcarriers_to_remove: List[int]):
             f"→ {datetime.fromtimestamp(end_time, tz=timezone.utc)} "
             f"label={'FALL' if has_fall else 'NO FALL'}"
         )
+
+    # ---- Drop "standing back up" windows after each fall cluster
+    wins, y = drop_post_fall_windows(
+        wins, t, y,
+        ignore_s=10.0,  # <-- change to whatever seconds you want
+        ignore_n_windows=None,  # or set e.g. 20 and then ignore_s is ignored
+    )
+
     # Calculate stats for each window
     features = []
 
@@ -153,50 +229,60 @@ def process_file(path: str,subcarriers_to_remove: List[int]):
     return X_features,y
 
 
+#Versioning outputs
+OUTPUT_DIR = "/Users/natnaeltekeste/Desktop/Final Year Project/Data/Model Inputs/per_pcap"
+os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
-X_all = []
-y_all = []
-meta  = []   # optional: keep track of which file each window came from
+# ----------------------------
+# Process each PCAP -> save one NPZ per file
+# ----------------------------
 
 
-#Read each file in the above directory and process features and labels
 for file in os.listdir(path):
     filename = os.fsdecode(file)
-    if filename.endswith(".pcap") :
-        #print(os.path.join(path, filename))
-        print(filename)
-        x,y = process_file(os.path.join(path, filename),subcarriers_to_remove)
-
-        X_all.append(x)
-        y_all.append(y)
-        meta.extend([(path, i) for i in range(len(y))])  # (filename, window_index)
-
-    else:
-        print(f"The following file is not in the .pcap format so has been skipped: {filename}")
+    if not filename.endswith(".pcap"):
+        print(f"Skipped non-pcap: {filename}")
         continue
 
-X_all = np.vstack(X_all) if X_all else np.empty((0, 1175))
-y_all = np.concatenate(y_all) if y_all else np.empty((0,), dtype=np.int64)
-print("X_all:", X_all.shape)  # (total_windows, 1175)
-print("y_all:", y_all.shape)  # (total_windows,)
+    pcap_path = os.path.join(path, filename)
+    stem, _ = os.path.splitext(filename)
 
-X_all = np.asarray(X_all, dtype=np.float32)
-y_all = np.asarray(y_all, dtype=np.int64)
+    # Output filename: one npz per pcap
+    out_name = f"csi_features_labels__{stem}.npz"
+    out_path = os.path.join(OUTPUT_DIR, out_name)
 
-#Versioning outputs
-timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    # Skip if already processed
+    if os.path.exists(out_path):
+        print(f"Already processed, skipping: {filename}")
+        continue
 
-base_path = "/Users/natnaeltekeste/Desktop/Final Year Project/Data/Model Inputs"
-base_filename = "csi_features_labels"
+    print(f"Processing: {filename}")
+    try:
+        X_features, y = process_file(pcap_path, subcarriers_to_remove,fallstamps)
 
-filename = f"{base_filename}_{timestamp}.npz"
-full_path = os.path.join(base_path, filename)
+        X_features = np.asarray(X_features, dtype=np.float32)
+        y = np.asarray(y, dtype=np.int64)
 
-np.savez_compressed(
-    full_path,
-    X=X_all,
-    y=y_all,
-    meta=np.array(meta, dtype=object)  # optional
-)
+        # meta: (pcap_filename, window_index)
+        meta = np.array([(filename, i) for i in range(len(y))], dtype=object)
+
+        np.savez_compressed(
+            out_path,
+            X=X_features,
+            y=y,
+            meta=meta
+        )
+        print(f"Saved: {out_path} | X={X_features.shape} y={y.shape}")
+
+    except Exception as e:
+        print(f"❌ Error processing {filename}: {e}")
+        continue
+
+
+
+
+
+
+
 
